@@ -1,5 +1,13 @@
-XPS Tracker Updater v113
+XPS Tracker Updater v114
 ========================
+
+Current status (December 15, 2026)
+----------------------------------
+- Require a valid nonfuture date for every Pipe, Cleaning, Manhole and
+  Trouble Ticket row before any spreadsheet update; recheck after review.
+- Highlight missing dates and identify affected rows in the blocking message.
+- Preserve overnight work orders, existing date inference and OCR safeguards.
+- Private customer OCR, Windows Tkinter and Excel COM require field testing.
 
 Current status (November 25, 2026)
 ----------------------------------

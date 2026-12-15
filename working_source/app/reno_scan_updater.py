@@ -635,6 +635,19 @@ def _reconcile_work_order_group_dates(records, confirmed_by_page):
                 _mark_field_review_block(rec,reason)
 
 
+def _undated_update_rows(records, tickets):
+    """Identify every pending row without a valid, nonfuture date."""
+    problems=[]
+    for label,rows in (('Master',records),('Trouble Ticket',tickets)):
+        for index,rec in enumerate(rows,1):
+            value=rec.get('date')
+            if (not isinstance(value,datetime) or _future_date(value) or
+                    rec.get('_future_date_rejected')):
+                asset=rec.get('display_asset') or rec.get('asset') or rec.get('pipe_id') or 'Unknown asset'
+                problems.append(f"{label} row {index}: {asset} (W/O {rec.get('wo') or '?'}, PDF page {rec.get('source_page') or '?'})")
+    return problems
+
+
 def _work_order_date_problems(records):
     """Reject invalid dates, unresolved date review, and non-overnight mixed dates."""
     groups={}
@@ -1479,7 +1492,8 @@ def _ticket_detected_values(img, layout):
 
 def trouble_ticket_status(ticket):
     missing=[]
-    if not ticket.get('date'): missing.append('date')
+    if not isinstance(ticket.get('date'),datetime): missing.append('date')
+    elif _future_date(ticket['date']): missing.append('valid date (future date)')
     if not ticket.get('pipe_id'): missing.append('Pipe/MH ID')
     if not ticket.get('operator'): missing.append('operator')
     if not ticket.get('description'): missing.append('description')
@@ -5942,6 +5956,8 @@ def review_status(record):
         parts.append(f"{status} — {'APPROVED FOR MASTER' if record.get('new_asset_approved') else 'NOT APPROVED'}")
     elif display_status and display_status!='Matched':
         parts.append(display_status)
+    if not isinstance(record.get('date'),datetime): parts.append('DATE REQUIRED')
+    elif _future_date(record['date']): parts.append('FUTURE DATE REJECTED')
     parts.extend(record.get('warnings', []))
     return '; '.join(dict.fromkeys(parts)) if parts else 'Matched'
 
@@ -6849,7 +6865,8 @@ class App(tk.Tk):
         if not running:
             if str(r.get('status','')).startswith('LENGTH DIFF'):
                 tags=('length_warning',)
-            elif record_needs_review(r):
+            elif (not isinstance(r.get('date'),datetime) or _future_date(r['date']) or
+                  record_needs_review(r)):
                 tags=('check_warning',)
         display_status='' if running else review_status(r)
         values=(r['kind'],r['display_asset'],_format_pdf_number(r.get('video_length')),
@@ -8042,7 +8059,9 @@ class App(tk.Tk):
         def save():
             try:
                 raw_date=vars['Date'].get().strip()
-                date=datetime.strptime(raw_date,'%m/%d/%Y') if raw_date else None
+                if not raw_date:
+                    messagebox.showerror('Date required','Enter a Date for this Trouble Ticket before saving.',parent=win); return
+                date=datetime.strptime(raw_date,'%m/%d/%Y')
                 raw_length=vars['Map Length'].get().strip()
                 map_length=float(raw_length) if raw_length else None
             except Exception:
@@ -8071,8 +8090,23 @@ class App(tk.Tk):
             self.show_summary_ticket(index); win.destroy()
         ttk.Button(win,text='Save',command=save,style='Primary.TButton').grid(row=(len(fields)+1)//2,column=0,columnspan=6,pady=12)
         win.update_idletasks(); win.geometry(f'+{self.winfo_rootx()+30}+{self.winfo_rooty()+35}')
+    def _require_all_update_dates(self):
+        problems=_undated_update_rows(self.records,self.trouble_tickets)
+        if not problems:
+            return True
+        details='\n'.join(problems[:12])
+        if len(problems)>12:
+            details+=f'\n... and {len(problems)-12} more row(s).'
+        messagebox.showerror('Date required for every row',
+            f'{len(problems)} row(s) have missing, invalid or future dates.\n\n'
+            +details+'\n\nUse Edit Selected to correct every affected Date before updating. '
+            'No spreadsheet changes have been made.')
+        self.status.set(f'Update blocked: {len(problems)} row(s) require a valid Date.')
+        return False
+
     def update_master(self):
         if not self.records and not self.trouble_tickets: messagebox.showwarning('Nothing to update','Analyze a PDF first.'); return
+        if not self._require_all_update_dates(): return
         date_problems=_work_order_date_problems(self.records)
         if date_problems:
             messagebox.showerror('Work order dates need review',
@@ -8142,6 +8176,8 @@ class App(tk.Tk):
         if approved_new: prompt+=f', including {approved_new} approved new asset(s)'
         if self.trouble_tickets: prompt+=f' and process {len(self.trouble_tickets)} trouble ticket(s) into Trouble Tickets.xlsx'
         if not messagebox.askyesno('Update spreadsheets',prompt+'?'): return
+        # Review dialogs can modify or combine rows; recheck before any backup or Excel access.
+        if not self._require_all_update_dates(): return
         src=os.path.abspath(self.master_path.get())
         trouble_path=trouble_ticket_workbook_path(src)
         lock_reason=master_workbook_lock_reason(src)
